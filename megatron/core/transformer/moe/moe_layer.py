@@ -23,6 +23,7 @@ from megatron.core.transformer.transformer_config import TransformerConfig
 try:
     from megatron.core.extensions.transformer_engine import te_checkpoint
     from transformer_engine.pytorch.cpu_offload import get_fine_grained_offload_handler
+    from transformer_engine.pytorch.cpu_offload import LaunchReloadFunction
 
     HAVE_TE = True
 except ImportError:
@@ -242,6 +243,8 @@ class MoELayer(BaseMoELayer):
                 "are enabled without also enabling sequence parallelism."
             )
 
+        if self.config.offload_moe_fc1_input:
+            hidden_states = LaunchReloadFunction.apply(hidden_states, 'fc1_inp')
         # MoE forward: route -> dispatch -> compute -> combine
         def custom_forward(hidden_states):
             hidden_states, probs, residual = self.router_and_preprocess(hidden_states)

@@ -833,9 +833,6 @@ class TEGroupedMLP(MegatronModule):
         # if self.config.fp8:
         #     output = self.fp8_unpadding(output, actual_tokens_per_expert)
 
-        if self.config.offload_moe_fc1_input:
-            output = LaunchReloadFunction.apply(output, 'fc1_inp')
-
 
         return output, output_bias
 
