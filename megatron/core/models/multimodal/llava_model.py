@@ -12,6 +12,7 @@ from megatron.core.inference.contexts import BaseInferenceContext
 from megatron.core.models.gpt import GPTModel
 from megatron.core.models.mamba import MambaModel
 from megatron.core.models.vision.clip_vit_model import CLIPViTModel, get_num_image_embeddings
+from megatron.core.models.vision.moonvit_model import MoonViTModel
 from megatron.core.models.vision.multimodal_projector import MultimodalProjector
 from megatron.core.models.vision.radio import RADIOViTModel
 from megatron.core.packed_seq_params import PackedSeqParams
@@ -250,6 +251,15 @@ class LLaVAModel(MegatronModule):
                     model_subtype=vision_transformer_config.vision_model_type,
                     add_class_token=add_class_token,
                 )
+            elif vision_transformer_config.vision_model_type == "moonvit":
+                class_token_len = 0
+                add_class_token = False
+                self.vision_model = MoonViTModel(
+                    transformer_config=vision_transformer_config,
+                    patch_dim=patch_dim,
+                    img_h=img_h,
+                    img_w=img_w,
+                )
             elif vision_transformer_config.vision_model_type in ("radio", "radio-g", "cradio-g"):
                 # TODO: should refactor into model code itself?
                 class_token_len = 0
@@ -340,6 +350,11 @@ class LLaVAModel(MegatronModule):
                 _load_state_dict_hook_ignore_extra_state
             )
 
+        merge_kernel_size = getattr(
+            vision_projection_config,
+            "mm_patch_merge_size",
+            getattr(vision_transformer_config, "merge_kernel_size", (2, 2)),
+        )
         self.img_seq_len = get_num_image_embeddings(
             img_h,
             img_w,
@@ -351,6 +366,7 @@ class LLaVAModel(MegatronModule):
             tile_tags is not None,  # Tile tags enabled/disabled.
             max_num_tiles,
             tokenizer_type,
+            merge_kernel_size,
         )
 
         self.image_token_index = image_token_index

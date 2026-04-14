@@ -89,14 +89,23 @@ class MultimodalTokenizer(MegatronTokenizer):
             special_tokens (List[str]): Non-text tokens.
             image_tag_type (str): Image tag to apply, if any. For example <img><image></img>.
         """
-        self._vocab_size = len(tokenizer)
-
         num_added_tokens = tokenizer.add_tokens(special_tokens, special_tokens=True)
         assert num_added_tokens == len(
             special_tokens
         ), f"failed to add {len(special_tokens)} special tokens; only added {num_added_tokens}"
 
         self._tokenizer = tokenizer
+        special_token_ids = tokenizer.convert_tokens_to_ids(special_tokens)
+        if isinstance(special_token_ids, int):
+            special_token_ids = [special_token_ids]
+        self._vocab_size = max(
+            [len(tokenizer)]
+            + [
+                token_id + 1
+                for token_id in special_token_ids
+                if token_id is not None and token_id >= 0
+            ]
+        )
 
         if prompt_format == "mistral":
             # Mistral format doesn't have prefix for the assistant message.

@@ -81,6 +81,7 @@ def build_tokenizer(args, **kwargs):
                 "legacy": False,
                 "add_bos_token": True,
             }
+        kwargs.setdefault("trust_remote_code", True)
 
         # Currently, only HuggingFace tokenizers are supported.
         underlying_tokenizer = transformers.AutoTokenizer.from_pretrained(

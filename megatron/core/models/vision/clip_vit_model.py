@@ -204,6 +204,7 @@ def get_num_image_embeddings(
     use_tile_tags=False,
     max_num_tiles=0,
     tokenizer_type=None,
+    merge_kernel_size=(2, 2),
 ):
     """Get the number of image embeddings per image tile."""
     if vision_model_type == "siglip":
@@ -215,6 +216,8 @@ def get_num_image_embeddings(
     elif vision_model_type == "cradio-g":
         class_token_len = 8
         keep_class_token = not disable_vision_class_token
+    elif vision_model_type == "moonvit":
+        keep_class_token = False
     elif vision_model_type.startswith("hf://"):
         from megatron.core.models.huggingface.module import get_hf_model_type
 
@@ -230,6 +233,11 @@ def get_num_image_embeddings(
     num_patches_per_dim_h = img_h // patch_dim
     num_patches_per_dim_w = img_w // patch_dim
     num_patches = num_patches_per_dim_h * num_patches_per_dim_w
+    if vision_model_type == "moonvit":
+        if isinstance(merge_kernel_size, int):
+            merge_kernel_size = (merge_kernel_size, merge_kernel_size)
+        merge_h, merge_w = merge_kernel_size
+        num_patches = (num_patches_per_dim_h // merge_h) * (num_patches_per_dim_w // merge_w)
     num_image_embeddings_per_tile = num_patches + (class_token_len if keep_class_token else 0)
 
     if pixel_shuffle:
