@@ -22,6 +22,10 @@ from megatron.core.models.multimodal.llava_model import IGNORE_INDEX, IMAGE_TOKE
 from megatron.training import get_args, get_tokenizer
 
 
+KIMI_MEDIA_PLACEHOLDER_TOKEN = "<|media_pad|>"
+KIMI_IMAGE_PROMPT = "<|media_begin|>image<|media_content|><|media_pad|><|media_end|>"
+
+
 def _load_records(path: str) -> List[Dict[str, Any]]:
     with open(path, "r", encoding="utf-8") as handle:
         if path.endswith(".json"):
@@ -110,10 +114,13 @@ def simple_mm_collate_fn(
     batch: Sequence[Dict[str, Any]],
     tokenizer,
     seq_length: int,
+    media_placeholder_token: str = KIMI_MEDIA_PLACEHOLDER_TOKEN,
 ) -> Dict[str, torch.Tensor]:
     pad_token = tokenizer.pad if getattr(tokenizer, "pad", None) is not None else tokenizer.eod
     eos_token = tokenizer.eod if getattr(tokenizer, "eod", None) is not None else pad_token
-    image_token_id = tokenizer.convert_tokens_to_ids(IMAGE_TOKEN)
+    image_token_id = tokenizer.convert_tokens_to_ids(media_placeholder_token)
+    if image_token_id is None:
+        raise ValueError(f"{media_placeholder_token} is not present in the tokenizer")
 
     tokens_batch = []
     labels_batch = []
@@ -124,8 +131,10 @@ def simple_mm_collate_fn(
 
     for sample in batch:
         prompt = sample["prompt"].strip()
-        if IMAGE_TOKEN not in prompt:
-            prompt = f"{IMAGE_TOKEN}\n{prompt}"
+        if IMAGE_TOKEN in prompt:
+            prompt = prompt.replace(IMAGE_TOKEN, KIMI_IMAGE_PROMPT)
+        if media_placeholder_token not in prompt:
+            prompt = f"{KIMI_IMAGE_PROMPT}\n{prompt}"
 
         conversation = [
             {"role": "user", "content": f"{prompt}\n"},
@@ -155,7 +164,7 @@ def simple_mm_collate_fn(
         image_token_count = tokens.count(image_token_id)
         if image_token_count != 1:
             raise ValueError(
-                f"expected exactly one {IMAGE_TOKEN} token, got {image_token_count}: "
+                f"expected exactly one {media_placeholder_token} token, got {image_token_count}: "
                 f"{conversation}"
             )
 
@@ -242,7 +251,14 @@ def _build_dataloader(dataset: Optional[Dataset], shuffle: bool, drop_last: bool
         pin_memory=True,
         persistent_workers=True if args.num_workers > 0 else False,
         drop_last=drop_last,
-        collate_fn=partial(simple_mm_collate_fn, tokenizer=tokenizer, seq_length=args.seq_length),
+        collate_fn=partial(
+            simple_mm_collate_fn,
+            tokenizer=tokenizer,
+            seq_length=args.seq_length,
+            media_placeholder_token=getattr(
+                args, "kimi_media_placeholder_token", KIMI_MEDIA_PLACEHOLDER_TOKEN
+            ),
+        ),
     )
     return SimpleExternalDataloader(dataloader, sampler)
 

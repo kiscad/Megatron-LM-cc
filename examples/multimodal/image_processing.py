@@ -18,7 +18,7 @@ pixel_statistics = {
     "clip": (CLIP_PIXEL_MEAN, CLIP_PIXEL_STD),
     "siglip": (SIGLIP_PIXEL_MEAN, SIGLIP_PIXEL_STD),
     "internvit": (IMAGENET_PIXEL_MEAN, IMAGENET_PIXEL_STD),
-    "moonvit": (IMAGENET_PIXEL_MEAN, IMAGENET_PIXEL_STD),
+    "moonvit": (SIGLIP_PIXEL_MEAN, SIGLIP_PIXEL_STD),
     "radio": (CLIP_PIXEL_MEAN, CLIP_PIXEL_STD),
     "radio-g": (RADIO_G_PIXEL_MEAN, RADIO_G_PIXEL_STD),
     "cradio-g": (CLIP_PIXEL_MEAN, CLIP_PIXEL_STD),

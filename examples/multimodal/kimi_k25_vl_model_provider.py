@@ -8,11 +8,13 @@ from megatron.core.models.gpt.gpt_layer_specs import (
     get_gpt_layer_with_transformer_engine_spec,
 )
 from megatron.core.models.multimodal.kimi_k25_vl_model import KimiK25VLModel
-from megatron.core.models.multimodal.llava_model import IMAGE_TOKEN
 from megatron.core.transformer.spec_utils import import_module
 from megatron.training import get_args, get_tokenizer, print_rank_0
 from megatron.training.arguments import core_transformer_config_from_args
 from megatron.training.yaml_arguments import core_transformer_config_from_yaml
+
+
+KIMI_MEDIA_PLACEHOLDER_TOKEN = "<|media_pad|>"
 
 
 def _get_language_layer_spec(args, language_config):
@@ -67,6 +69,10 @@ def _build_moonvit_config(base_config, args):
     vision_config.ffn_hidden_size = args.kimi_vision_ffn_hidden_size
     vision_config.hidden_dropout = 0.0
     vision_config.attention_dropout = 0.0
+    vision_config.init_pos_emb_height = args.kimi_vision_init_pos_emb_height
+    vision_config.init_pos_emb_width = args.kimi_vision_init_pos_emb_width
+    vision_config.init_pos_emb_time = args.kimi_vision_init_pos_emb_time
+    vision_config.pos_emb_type = "divided_fixed"
     vision_config.add_bias_linear = True
     vision_config.add_qkv_bias = True
     vision_config.gated_linear_unit = False
@@ -146,9 +152,10 @@ def model_provider(
     projection_config = _build_patchmerger_config(base_config, args, language_config.hidden_size)
 
     tokenizer = get_tokenizer()
-    image_token_index = tokenizer.convert_tokens_to_ids(IMAGE_TOKEN)
+    image_token = getattr(args, "kimi_media_placeholder_token", KIMI_MEDIA_PLACEHOLDER_TOKEN)
+    image_token_index = tokenizer.convert_tokens_to_ids(image_token)
     assert image_token_index is not None, (
-        f"{IMAGE_TOKEN} must be present in the tokenizer. "
+        f"{image_token} must be present in the tokenizer. "
         "Use --special-tokens to add it when building the tokenizer."
     )
 

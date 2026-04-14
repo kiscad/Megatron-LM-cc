@@ -19,6 +19,7 @@ from megatron.core.packed_seq_params import PackedSeqParams
 from megatron.core.parallel_state import get_context_parallel_group
 from megatron.core.transformer import MegatronModule
 from megatron.core.transformer.spec_utils import ModuleSpec
+from megatron.core.transformer.transformer_block import TransformerBlockSubmodules
 from megatron.core.transformer.transformer_config import TransformerConfig
 from megatron.core.utils import deprecate_inference_params, log_single_rank
 
@@ -44,6 +45,15 @@ IGNORE_INDEX = -100  # ID for labels that should be ignored.
 DEFAULT_IMAGE_TOKEN_INDEX = -200
 IMAGE_TOKEN = "<image>"
 VIDEO_TOKEN = "<video>"
+
+
+def _get_language_self_attention_spec(language_transformer_layer_spec):
+    if isinstance(language_transformer_layer_spec, TransformerBlockSubmodules):
+        for layer_spec in language_transformer_layer_spec.layer_specs or []:
+            if layer_spec.submodules is not None:
+                return layer_spec.submodules.self_attention
+        return None
+    return language_transformer_layer_spec.submodules.self_attention
 
 
 # Note: This is under development and may be missing features.
@@ -151,7 +161,9 @@ class LLaVAModel(MegatronModule):
         self.context_parallel_lm = language_transformer_config.context_parallel_size
         if self.sequence_parallel_lm or self.context_parallel_lm > 1:
             if not language_model_type.startswith('nemotron5-hybrid'):
-                attn_module = language_transformer_layer_spec.submodules.self_attention
+                attn_module = _get_language_self_attention_spec(language_transformer_layer_spec)
+                if attn_module is None:
+                    raise AssertionError("No self-attention spec found for the language model.")
                 assert (
                     attn_module.submodules.core_attention == TEDotProductAttention and HAVE_TE
                 ), "Sequence/Context Parallelism is supported only with TE DotProductAttention."

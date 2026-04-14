@@ -89,10 +89,14 @@ class MultimodalTokenizer(MegatronTokenizer):
             special_tokens (List[str]): Non-text tokens.
             image_tag_type (str): Image tag to apply, if any. For example <img><image></img>.
         """
-        num_added_tokens = tokenizer.add_tokens(special_tokens, special_tokens=True)
-        assert num_added_tokens == len(
-            special_tokens
-        ), f"failed to add {len(special_tokens)} special tokens; only added {num_added_tokens}"
+        special_tokens = list(dict.fromkeys(special_tokens or []))
+        tokenizer_vocab = tokenizer.get_vocab()
+        missing_special_tokens = [token for token in special_tokens if token not in tokenizer_vocab]
+        num_added_tokens = tokenizer.add_tokens(missing_special_tokens, special_tokens=True)
+        assert num_added_tokens == len(missing_special_tokens), (
+            f"failed to add {len(missing_special_tokens)} special tokens; "
+            f"only added {num_added_tokens}"
+        )
 
         self._tokenizer = tokenizer
         special_token_ids = tokenizer.convert_tokens_to_ids(special_tokens)

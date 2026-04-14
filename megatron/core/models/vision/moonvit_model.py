@@ -91,22 +91,97 @@ def _vision_attention_sdpa(
     return torch.cat(outputs, dim=0)
 
 
-class _Rope2DPosEmb(nn.Module):
-    """Pre-computed 2D RoPE frequencies for a fixed image grid."""
+def _get_1d_sincos_pos_embed(embed_dim: int, length: int) -> torch.Tensor:
+    assert embed_dim % 2 == 0
+    pos = torch.arange(length, dtype=torch.float32)
+    omega = torch.arange(embed_dim // 2, dtype=torch.float32)
+    omega /= embed_dim / 2.0
+    omega = 1.0 / (10000**omega)
+    out = torch.outer(pos, omega)
+    return torch.cat([out.sin(), out.cos()], dim=1)
 
-    def __init__(self, dim: int, grid_h: int, grid_w: int, theta_base: float = 10000.0):
+
+class _Learnable2DInterpPosEmbDividedFixed(nn.Module):
+    """Kimi MoonViT divided fixed 2D/time positional embedding."""
+
+    def __init__(
+        self,
+        height: int,
+        width: int,
+        num_frames: int,
+        dim: int,
+        interpolation_mode: str = "bicubic",
+    ) -> None:
+        super().__init__()
+        self.height = height
+        self.width = width
+        self.num_frames = num_frames
+        self.dim = dim
+        self.interpolation_mode = interpolation_mode
+        self.weight = nn.Parameter(torch.empty(height, width, dim))
+        self.register_buffer(
+            "time_weight",
+            _get_1d_sincos_pos_embed(dim, num_frames).unsqueeze(1),
+            persistent=False,
+        )
+        self.reset_parameters()
+
+    def reset_parameters(self):
+        nn.init.normal_(self.weight)
+
+    def _spatial_embedding(self, height: int, width: int) -> torch.Tensor:
+        if (height, width) == self.weight.shape[:-1]:
+            return self.weight.flatten(end_dim=1)
+
+        weight = self.weight.float()
+        pos_emb = F.interpolate(
+            weight.permute(2, 0, 1).unsqueeze(0),
+            size=(height, width),
+            mode=self.interpolation_mode,
+        )
+        return pos_emb.squeeze(0).permute(1, 2, 0).flatten(end_dim=1).to(self.weight.dtype)
+
+    def forward(self, hidden_states: torch.Tensor, grid_thws: torch.Tensor) -> torch.Tensor:
+        pos_embs = []
+        for t, h, w in grid_thws.tolist():
+            assert t <= self.num_frames, f"t={t} exceeds num_frames={self.num_frames}"
+            pos_emb_2d = self._spatial_embedding(h, w)
+            if t == 1:
+                pos_emb_3d = pos_emb_2d
+            else:
+                time_weight = self.time_weight[:t].to(device=pos_emb_2d.device, dtype=pos_emb_2d.dtype)
+                pos_emb_3d = pos_emb_2d.unsqueeze(0).repeat(t, 1, 1) + time_weight
+            pos_embs.append(pos_emb_3d.reshape(-1, pos_emb_3d.shape[-1]))
+
+        position_embeddings = torch.cat(pos_embs, dim=0).to(
+            device=hidden_states.device,
+            dtype=hidden_states.dtype,
+        )
+        return hidden_states + position_embeddings
+
+
+class _Rope2DPosEmb(nn.Module):
+    """Pre-computed 2D RoPE frequencies with Kimi's repeated-grid layout."""
+
+    def __init__(
+        self,
+        dim: int,
+        max_height: int = 512,
+        max_width: int = 512,
+        theta_base: float = 10000.0,
+    ):
         super().__init__()
         self.dim = dim
-        self.grid_h = grid_h
-        self.grid_w = grid_w
+        assert self.dim % 4 == 0, "dim must be divisible by 4"
+        self.max_height = max_height
+        self.max_width = max_width
         self.theta_base = theta_base
-        self.freqs_cis = None
 
     def _precompute(self, device: torch.device) -> torch.Tensor:
-        num_positions = self.grid_h * self.grid_w
+        num_positions = self.max_height * self.max_width
         flat_pos = torch.arange(0, num_positions, device=device, dtype=torch.float32)
-        x_pos = flat_pos % self.grid_w
-        y_pos = flat_pos // self.grid_w
+        x_pos = flat_pos % self.max_width
+        y_pos = flat_pos // self.max_width
         dim_range = torch.arange(0, self.dim, 4, device=device, dtype=torch.float32)[
             : self.dim // 4
         ]
@@ -114,16 +189,31 @@ class _Rope2DPosEmb(nn.Module):
         x_freqs = torch.outer(x_pos, freqs)
         y_freqs = torch.outer(y_pos, freqs)
         freqs = torch.stack([x_freqs, y_freqs], dim=-1).reshape(
-            self.grid_h * self.grid_w, self.dim // 2
+            self.max_height, self.max_width, self.dim // 2
         )
         # Store real-valued cos/sin pairs to avoid complex tensor kernels on accelerators
         # that do not support ComplexFloat.
         return torch.stack([freqs.cos(), freqs.sin()], dim=-1)
 
-    def get_freqs_cis(self, batch_size: int, device: torch.device) -> torch.Tensor:
-        if self.freqs_cis is None or self.freqs_cis.device != device:
+    def get_freqs_cis(self, grid_thws: torch.Tensor, device: torch.device) -> torch.Tensor:
+        if not hasattr(self, "freqs_cis"):
+            self.register_buffer("freqs_cis", self._precompute(device), persistent=False)
+        elif self.freqs_cis.device != device:
             self.freqs_cis = self._precompute(device)
-        return self.freqs_cis.repeat(batch_size, 1, 1)
+
+        shapes = grid_thws.tolist()
+        assert all(1 <= h <= self.max_height and 1 <= w <= self.max_width for _, h, w in shapes), (
+            shapes,
+            self.max_height,
+            self.max_width,
+        )
+        return torch.cat(
+            [
+                self.freqs_cis[:h, :w].reshape(-1, self.dim // 2, 2).repeat(t, 1, 1)
+                for t, h, w in shapes
+            ],
+            dim=0,
+        )
 
 
 class _MoonViTMLP(nn.Module):
@@ -195,16 +285,11 @@ class _MoonViTEncoder(nn.Module):
         intermediate_size: int,
         num_attention_heads: int,
         num_layers: int,
-        grid_h: int,
-        grid_w: int,
         attn_implementation: str,
     ):
         super().__init__()
         self.hidden_size = hidden_size
-        self.grid_h = grid_h
-        self.grid_w = grid_w
-        self.seq_length = grid_h * grid_w
-        self.rope_2d = _Rope2DPosEmb(hidden_size // num_attention_heads, grid_h, grid_w)
+        self.rope_2d = _Rope2DPosEmb(hidden_size // num_attention_heads)
         self.layers = nn.ModuleList(
             [
                 _MoonViTEncoderLayer(
@@ -218,18 +303,19 @@ class _MoonViTEncoder(nn.Module):
         )
         self.final_layernorm = nn.LayerNorm(hidden_size)
 
-    def forward(self, hidden_states: torch.Tensor, batch_size: int) -> torch.Tensor:
-        cu_seqlens = torch.arange(
-            0,
-            (batch_size + 1) * self.seq_length,
-            self.seq_length,
-            device=hidden_states.device,
-            dtype=torch.int32,
+    def forward(self, hidden_states: torch.Tensor, grid_thws: torch.Tensor) -> torch.Tensor:
+        lengths = torch.cat(
+            (
+                torch.zeros(1, dtype=grid_thws.dtype, device=grid_thws.device),
+                grid_thws[:, 0] * grid_thws[:, 1] * grid_thws[:, 2],
+            )
         )
-        rope_freqs_cis = self.rope_2d.get_freqs_cis(batch_size, hidden_states.device)
+        max_seqlen = lengths.max().item()
+        cu_seqlens = lengths.cumsum(dim=0, dtype=torch.int32).to(hidden_states.device)
+        rope_freqs_cis = self.rope_2d.get_freqs_cis(grid_thws, hidden_states.device)
 
         for layer in self.layers:
-            hidden_states = layer(hidden_states, cu_seqlens, self.seq_length, rope_freqs_cis)
+            hidden_states = layer(hidden_states, cu_seqlens, max_seqlen, rope_freqs_cis)
 
         return self.final_layernorm(hidden_states)
 
@@ -271,10 +357,12 @@ class MoonViTModel(VisionModule):
             stride=patch_dim,
             bias=True,
         )
-        self.position_embeddings = nn.Parameter(
-            torch.zeros(1, self.seq_length, self.hidden_size, dtype=transformer_config.params_dtype)
+        self.position_embeddings = _Learnable2DInterpPosEmbDividedFixed(
+            height=getattr(transformer_config, "init_pos_emb_height", 64),
+            width=getattr(transformer_config, "init_pos_emb_width", 64),
+            num_frames=getattr(transformer_config, "init_pos_emb_time", 4),
+            dim=self.hidden_size,
         )
-        nn.init.normal_(self.position_embeddings, mean=0.0, std=0.02)
 
         attn_implementation = getattr(transformer_config, "vision_attn_implementation", "sdpa")
         self.encoder = _MoonViTEncoder(
@@ -282,8 +370,6 @@ class MoonViTModel(VisionModule):
             intermediate_size=transformer_config.ffn_hidden_size,
             num_attention_heads=transformer_config.num_attention_heads,
             num_layers=transformer_config.num_layers,
-            grid_h=self.grid_h,
-            grid_w=self.grid_w,
             attn_implementation=attn_implementation,
         )
 
@@ -292,15 +378,35 @@ class MoonViTModel(VisionModule):
         del input_tensor
 
     def forward(
-        self, images: torch.Tensor, attention_mask: Optional[torch.Tensor] = None
+        self,
+        images: torch.Tensor,
+        attention_mask: Optional[torch.Tensor] = None,
+        grid_thws: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         del attention_mask
-        hidden_states = self.patch_embed(images)
-        hidden_states = hidden_states.flatten(2).transpose(1, 2).contiguous()
-        hidden_states = hidden_states + self.position_embeddings
+        if grid_thws is None:
+            hidden_states = self.patch_embed(images)
+            hidden_states = hidden_states.flatten(2).transpose(1, 2).contiguous()
+            batch_size = hidden_states.shape[0]
+            grid_thws = torch.tensor(
+                [[1, self.grid_h, self.grid_w]],
+                dtype=torch.long,
+                device=hidden_states.device,
+            ).repeat(batch_size, 1)
+            hidden_states = hidden_states.view(batch_size * self.seq_length, self.hidden_size)
+        else:
+            assert images.shape[-2:] == (self.patch_dim, self.patch_dim), (
+                "patchified MoonViT inputs must have shape [num_patches, 3, patch_dim, patch_dim]"
+            )
+            grid_thws = grid_thws.to(device=images.device, dtype=torch.long)
+            hidden_states = self.patch_embed(images).view(images.shape[0], self.hidden_size)
 
-        batch_size = hidden_states.shape[0]
-        hidden_states = hidden_states.view(batch_size * self.seq_length, self.hidden_size)
-        hidden_states = self.encoder(hidden_states, batch_size)
-        hidden_states = hidden_states.view(batch_size, self.seq_length, self.hidden_size)
+        hidden_states = self.position_embeddings(hidden_states, grid_thws)
+        hidden_states = self.encoder(hidden_states, grid_thws)
+
+        lengths = grid_thws[:, 0] * grid_thws[:, 1] * grid_thws[:, 2]
+        assert torch.all(lengths == lengths[0]).item(), (
+            "Megatron Kimi-K2.5-VL fixed-resolution path expects equal vision sequence lengths"
+        )
+        hidden_states = hidden_states.view(grid_thws.shape[0], lengths[0].item(), self.hidden_size)
         return hidden_states
