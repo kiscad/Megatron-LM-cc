@@ -2,9 +2,11 @@
 
 import json
 import os
+import random
 from functools import partial
 from typing import Any, Dict, List, Optional, Sequence
 
+import numpy as np
 import torch
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
@@ -225,6 +227,14 @@ def _build_dataset(path: Optional[str], image_transform: ImageTransform):
     )
 
 
+def _seed_worker(worker_id: int):
+    del worker_id
+    worker_seed = torch.initial_seed() % 2**32
+    random.seed(worker_seed)
+    np.random.seed(worker_seed)
+    torch.manual_seed(worker_seed)
+
+
 def _build_dataloader(dataset: Optional[Dataset], shuffle: bool, drop_last: bool):
     if dataset is None:
         return None
@@ -241,7 +251,10 @@ def _build_dataloader(dataset: Optional[Dataset], shuffle: bool, drop_last: bool
         rank=dp_rank,
         shuffle=shuffle,
         drop_last=drop_last,
+        seed=args.seed,
     )
+    generator = torch.Generator()
+    generator.manual_seed(args.seed + 1000 * dp_rank)
 
     dataloader = DataLoader(
         dataset,
@@ -250,6 +263,8 @@ def _build_dataloader(dataset: Optional[Dataset], shuffle: bool, drop_last: bool
         num_workers=args.num_workers,
         pin_memory=True,
         persistent_workers=True if args.num_workers > 0 else False,
+        worker_init_fn=_seed_worker,
+        generator=generator,
         drop_last=drop_last,
         collate_fn=partial(
             simple_mm_collate_fn,
