@@ -156,13 +156,16 @@ elif HAVE_TE and is_te_min_version("2.0"):
     # Supported TE versions: 2.0
     from transformer_engine.pytorch.tensor import QuantizedTensor
     from transformer_engine.pytorch.tensor.float8_tensor import Float8Tensor
-    from transformer_engine.musa.pytorch.tensor.mtfp8_tensor import MTFP8Tensor
+    try:
+        from transformer_engine.musa.pytorch.tensor.mtfp8_tensor import MTFP8Tensor
+    except (ImportError, ModuleNotFoundError):
+        MTFP8Tensor = None
 
     def _modify_underlying_storage_impl(
         fp8_tensor: QuantizedTensor, new_raw_data: torch.Tensor
     ) -> None:
 
-        if isinstance(fp8_tensor, MTFP8Tensor):
+        if MTFP8Tensor is not None and isinstance(fp8_tensor, MTFP8Tensor):
 
             from transformer_engine.pytorch.tensor.utils import replace_raw_data
 

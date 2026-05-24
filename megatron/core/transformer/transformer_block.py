@@ -45,6 +45,26 @@ except ImportError:
     HAVE_TE = False
     get_cpu_offload_context = None
 
+    class _NoopFineGrainedOffloadHandler:
+        def __getattr__(self, name):
+            def _noop(*args, **kwargs):
+                return None
+            return _noop
+
+    _NOOP_FINE_GRAINED_OFFLOAD_HANDLER = _NoopFineGrainedOffloadHandler()
+
+    def get_fine_grained_offload_handler():
+        return _NOOP_FINE_GRAINED_OFFLOAD_HANDLER
+
+    class FineGrainedOffloadLayerCounter(torch.autograd.Function):
+        @staticmethod
+        def forward(ctx, hidden_states):
+            return hidden_states
+
+        @staticmethod
+        def backward(ctx, grad_output):
+            return grad_output
+
     try:
         import apex  # pylint: disable=unused-import
 

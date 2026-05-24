@@ -101,6 +101,58 @@ def _get_1d_sincos_pos_embed(embed_dim: int, length: int) -> torch.Tensor:
     return torch.cat([out.sin(), out.cos()], dim=1)
 
 
+def _run_with_determinism_disabled(func):
+    if not torch.are_deterministic_algorithms_enabled():
+        return func()
+
+    warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+    torch.use_deterministic_algorithms(False)
+    try:
+        return func()
+    finally:
+        torch.use_deterministic_algorithms(True, warn_only=warn_only)
+
+
+class _BicubicInterpolateDeterminismBypass(torch.autograd.Function):
+    """Bicubic interpolate while keeping the global deterministic policy intact.
+
+    CUDA bicubic backward has no deterministic implementation in PyTorch today.
+    Restrict the exception to this position-embedding resize so the rest of the
+    training step can still run with deterministic algorithms enforced.
+    """
+
+    @staticmethod
+    def forward(ctx, input_: torch.Tensor, height: int, width: int) -> torch.Tensor:
+        ctx.input_size = tuple(input_.shape)
+        ctx.output_size = (height, width)
+        ctx.align_corners = False
+        return _run_with_determinism_disabled(
+            lambda: torch.ops.aten.upsample_bicubic2d.default(
+                input_, [height, width], ctx.align_corners, None, None
+            )
+        )
+
+    @staticmethod
+    def backward(ctx, grad_output: torch.Tensor):
+        grad_input = _run_with_determinism_disabled(
+            lambda: torch.ops.aten.upsample_bicubic2d_backward.default(
+                grad_output.contiguous(),
+                list(ctx.output_size),
+                list(ctx.input_size),
+                ctx.align_corners,
+                None,
+                None,
+            )
+        )
+        return grad_input, None, None
+
+
+def _bicubic_interpolate_allowing_cuda_backward(input_: torch.Tensor, size: Tuple[int, int]) -> torch.Tensor:
+    if input_.is_cuda and torch.are_deterministic_algorithms_enabled():
+        return _BicubicInterpolateDeterminismBypass.apply(input_, size[0], size[1])
+    return F.interpolate(input_, size=size, mode="bicubic")
+
+
 class _Learnable2DInterpPosEmbDividedFixed(nn.Module):
     """Kimi MoonViT divided fixed 2D/time positional embedding."""
 
@@ -134,11 +186,17 @@ class _Learnable2DInterpPosEmbDividedFixed(nn.Module):
             return self.weight.flatten(end_dim=1)
 
         weight = self.weight.float()
-        pos_emb = F.interpolate(
-            weight.permute(2, 0, 1).unsqueeze(0),
-            size=(height, width),
-            mode=self.interpolation_mode,
-        )
+        spatial_weight = weight.permute(2, 0, 1).unsqueeze(0)
+        if self.interpolation_mode == "bicubic":
+            pos_emb = _bicubic_interpolate_allowing_cuda_backward(
+                spatial_weight, size=(height, width)
+            )
+        else:
+            pos_emb = F.interpolate(
+                spatial_weight,
+                size=(height, width),
+                mode=self.interpolation_mode,
+            )
         return pos_emb.squeeze(0).permute(1, 2, 0).flatten(end_dim=1).to(self.weight.dtype)
 
     def forward(self, hidden_states: torch.Tensor, grid_thws: torch.Tensor) -> torch.Tensor:

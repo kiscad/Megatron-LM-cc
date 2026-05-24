@@ -23,7 +23,19 @@ from megatron.core.utils import (
     nvtx_range_push,
 )
 
-from transformer_engine.pytorch.cpu_offload import get_fine_grained_offload_handler
+try:
+    from transformer_engine.pytorch.cpu_offload import get_fine_grained_offload_handler
+except ImportError:
+    class _NoopFineGrainedOffloadHandler:
+        def __getattr__(self, name):
+            def _noop(*args, **kwargs):
+                return None
+            return _noop
+
+    _NOOP_FINE_GRAINED_OFFLOAD_HANDLER = _NoopFineGrainedOffloadHandler()
+
+    def get_fine_grained_offload_handler():
+        return _NOOP_FINE_GRAINED_OFFLOAD_HANDLER
 
 # Types
 Shape = Union[List[int], torch.Size]
